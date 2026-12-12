@@ -35,6 +35,8 @@ from virtrig.printing.zpl_parser import (
     ZplBitmapElement,
     ZplBoxElement,
     ZplCircleElement,
+    ZplDiagonalLineElement,
+    ZplEllipseElement,
     ZplLabel,
     ZplTextElement,
     parse_zpl,
@@ -486,6 +488,118 @@ class PillowZplBackend:
                             code="CONTENT_CLIPPED",
                             command="^GC",
                             message=f"Graphic circle {box} extends outside printable area.",
+                        )
+                    )
+
+            elif isinstance(elem, ZplDiagonalLineElement):
+                x0 = ox + elem.x
+                y0 = oy + elem.y
+                w = max(1, elem.width)
+                h = max(1, elem.height)
+                if w * h > limits.max_pixels:
+                    diags.append(
+                        RenderDiagnostic(
+                            severity=DiagnosticSeverity.WARNING,
+                            code="RASTER_TOO_LARGE",
+                            command="^GD",
+                            message=f"Graphic diagonal line {w}x{h} skipped due to pixel limit.",
+                        )
+                    )
+                    continue
+                t = max(1, min(elem.thickness, max(w, h)))
+                patch = image_mod.new("L", (w, h), 255)
+                draw = image_draw_mod.Draw(patch)
+                is_white = elem.color == "W"
+                if elem.orientation == "L":
+                    p0, p1 = (0, 0), (w - 1, h - 1)
+                else:
+                    p0, p1 = (0, h - 1), (w - 1, 0)
+                draw.line([p0, p1], fill=0, width=t)
+                _composite_bw(
+                    canvas,
+                    patch,
+                    x0,
+                    y0,
+                    reverse=elem.reverse,
+                    erase_white=(is_white and not elem.reverse),
+                )
+                box = (x0, y0, x0 + w, y0 + h)
+                element_boxes.append(("diagonal", box))
+                if include_svg:
+                    stroke = "black" if elem.color == "B" else "white"
+                    svg_parts.append(
+                        f'<line x1="{x0 + p0[0]}" y1="{y0 + p0[1]}" '
+                        f'x2="{x0 + p1[0]}" y2="{y0 + p1[1]}" '
+                        f'stroke="{stroke}" stroke-width="{t}"/>'
+                    )
+                if _is_clipped(box, printable):
+                    clipped_any = True
+                    diags.append(
+                        RenderDiagnostic(
+                            severity=DiagnosticSeverity.WARNING,
+                            code="CONTENT_CLIPPED",
+                            command="^GD",
+                            message=(
+                                f"Graphic diagonal line {box} extends outside "
+                                f"printable area {printable}."
+                            ),
+                        )
+                    )
+
+            elif isinstance(elem, ZplEllipseElement):
+                x0 = ox + elem.x
+                y0 = oy + elem.y
+                w = max(3, elem.width)
+                h = max(3, elem.height)
+                if w * h > limits.max_pixels:
+                    diags.append(
+                        RenderDiagnostic(
+                            severity=DiagnosticSeverity.WARNING,
+                            code="RASTER_TOO_LARGE",
+                            command="^GE",
+                            message=f"Graphic ellipse {w}x{h} skipped due to pixel limit.",
+                        )
+                    )
+                    continue
+                t = max(1, min(elem.thickness, min(w, h)))
+                patch = image_mod.new("L", (w, h), 255)
+                draw = image_draw_mod.Draw(patch)
+                is_white = elem.color == "W"
+                filled = t * 2 >= min(w, h)
+                if filled:
+                    draw.ellipse([0, 0, w - 1, h - 1], fill=0)
+                else:
+                    draw.ellipse([0, 0, w - 1, h - 1], outline=0, width=t)
+                _composite_bw(
+                    canvas,
+                    patch,
+                    x0,
+                    y0,
+                    reverse=elem.reverse,
+                    erase_white=(is_white and not elem.reverse),
+                )
+                box = (x0, y0, x0 + w, y0 + h)
+                element_boxes.append(("ellipse", box))
+                if include_svg:
+                    rx = w / 2.0
+                    ry = h / 2.0
+                    fill = "black" if filled and elem.color == "B" else "none"
+                    stroke = "black" if elem.color == "B" else "white"
+                    svg_parts.append(
+                        f'<ellipse cx="{x0 + rx:.1f}" cy="{y0 + ry:.1f}" '
+                        f'rx="{rx:.1f}" ry="{ry:.1f}" '
+                        f'fill="{fill}" stroke="{stroke}" stroke-width="{t}"/>'
+                    )
+                if _is_clipped(box, printable):
+                    clipped_any = True
+                    diags.append(
+                        RenderDiagnostic(
+                            severity=DiagnosticSeverity.WARNING,
+                            code="CONTENT_CLIPPED",
+                            command="^GE",
+                            message=(
+                                f"Graphic ellipse {box} extends outside printable area {printable}."
+                            ),
                         )
                     )
 

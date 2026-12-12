@@ -77,11 +77,23 @@ class TestMediaConfiguration:
         [
             ("30x20", 203, 240, 160),
             ("40x30", 203, 320, 240),
+            ("2x1in", 203, 406, 203),
+            ("2x1in", 300, 600, 300),
+            ("2x1in", 600, 1200, 600),
+            ("58x40", 203, 464, 320),
+            ("58x40", 300, 685, 472),
+            ("58x40", 600, 1370, 945),
             ("50x70", 203, 400, 559),
             ("50x70", 300, 591, 827),
             ("50x70", 600, 1181, 1654),
+            ("70x100", 203, 559, 799),
+            ("70x100", 300, 827, 1181),
+            ("70x100", 600, 1654, 2362),
             ("100x150", 203, 799, 1199),
             ("100x150", 300, 1181, 1772),
+            ("4x6in", 203, 812, 1218),
+            ("4x6in", 300, 1200, 1800),
+            ("4x6in", 600, 2400, 3600),
             ("receipt_58mm", 203, 464, 959),
             ("receipt_80mm", 203, 639, 1199),
             ("a4", 203, 1678, 2374),
@@ -116,6 +128,31 @@ class TestMediaConfiguration:
         assert m.width_dots == 320
         assert m.height_dots == 480
         assert m.printable_width_dots == 288
+
+    @pytest.mark.parametrize(
+        ("preset", "dpmm", "expected_w", "expected_h"),
+        [
+            ("2x1in", 8.0, 406, 203),
+            ("2x1in", 12.0, 610, 305),
+            ("58x40", 8.0, 464, 320),
+            ("58x40", 12.0, 696, 480),
+            ("70x100", 8.0, 560, 800),
+            ("70x100", 12.0, 840, 1200),
+            ("4x6in", 8.0, 813, 1219),
+            ("4x6in", 12.0, 1219, 1829),
+        ],
+    )
+    def test_shipping_retail_presets_native_dpmm(
+        self,
+        preset: str,
+        dpmm: float,
+        expected_w: int,
+        expected_h: int,
+    ) -> None:
+        m = MediaConfig.preset(preset, dpmm=dpmm)
+        assert m.width_dots == expected_w
+        assert m.height_dots == expected_h
+        assert m.dots_per_mm == dpmm
 
     def test_invalid_media_rejected(self) -> None:
         with pytest.raises(ValueError, match="black_mark_mm"):
@@ -229,6 +266,57 @@ class TestZplRenderingAndBarcodes:
         assert len(pages2) == 1
         assert copies2 == 5
         assert any(d.code == "COPIES_CLAMPED" for d in diags2)
+
+    def test_zpl_gd_ge_fw_rendering_clipping_and_security_limits(self) -> None:
+        media = MediaConfig.preset("58x40", dpmm=8.0)  # 464 x 320 dots
+        backend = PillowZplBackend()
+
+        zpl = (
+            b"^XA\n"
+            b"^FWR\n"
+            b"^FO20,20^A0,24,24^FDROTATED_DEFAULT^FS\n"
+            b"^FO60,20^A0N,24,24^FDOVERRIDE_NORMAL^FS\n"
+            b"^FO80,80^GD100,60,4,B,R^FS\n"
+            b"^FO200,80^GD100,60,4,B,L^FS\n"
+            b"^FO80,170^GE120,60,4,B^FS\n"
+            b"^FO220,170^GE80,50,30,B^FS\n"
+            b"^XZ\n"
+        )
+        pages, diags, comp, _ = backend.render(zpl, media, include_pdf=True, include_svg=True)
+        assert comp == RenderCompleteness.COMPLETE
+        assert not diags
+        assert len(pages) == 1
+        page = pages[0]
+        assert not page.clipped
+        assert page.pdf_bytes is not None and page.pdf_bytes.startswith(b"%PDF")
+        assert page.svg_text is not None
+        assert "<line " in page.svg_text
+        assert "<ellipse " in page.svg_text
+        kinds = [kind for kind, _ in page.element_boxes]
+        assert kinds.count("diagonal") == 2
+        assert kinds.count("ellipse") == 2
+
+        # Clipping detection for ^GD and ^GE beyond printable bounds
+        clipped_zpl = b"^XA\n^FO420,280^GD80,60,3,B,R^FS\n^FO420,280^GE80,60,3,B^FS\n^XZ\n"
+        c_pages, c_diags, c_comp, _ = backend.render(clipped_zpl, media)
+        assert c_comp == RenderCompleteness.COMPLETE
+        assert c_pages[0].clipped is True
+        clipped_cmds = {d.command for d in c_diags if d.code == "CONTENT_CLIPPED"}
+        assert "^GD" in clipped_cmds
+        assert "^GE" in clipped_cmds
+
+        # Security limits: max_pixels guard on ^GD / ^GE and max_elements_per_page
+        tight_limits = SecurityLimits(max_pixels=200_000, max_elements_per_page=10)
+        huge_zpl = (
+            b"^XA\n"
+            b"^FO10,10^GD500,500,3,B,R^FS\n"
+            b"^FO10,10^GE500,500,3,B^FS\n" + (b"^FO10,10^GE20,20,2,B^FS\n" * 9) + b"^XZ\n"
+        )
+        _, lim_diags, lim_comp, _ = backend.render(huge_zpl, media, limits=tight_limits)
+        assert lim_comp == RenderCompleteness.FAILED
+        lim_codes = {d.code for d in lim_diags}
+        assert "ELEMENT_LIMIT_EXCEEDED" in lim_codes
+        assert "RASTER_TOO_LARGE" in lim_codes
 
 
 class TestEscPosRenderingAndStatus:

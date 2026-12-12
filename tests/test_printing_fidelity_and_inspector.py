@@ -265,6 +265,61 @@ class TestIndependentRenderingGeometryFidelity:
         }
         assert len(digests) == 1
 
+    def test_zpl_gd_ge_fw_pixel_geometry_and_white_erase(self) -> None:
+        media = MediaConfig.preset("58x40", dpmm=8.0)  # 464 x 320 dots
+        backend = PillowZplBackend()
+
+        def _luma(png_bytes: bytes, x: int, y: int) -> int:
+            with Image.open(BytesIO(png_bytes)) as im:
+                gray = im.convert("L")
+                return gray.tobytes()[y * gray.width + x]
+
+        # 1. Right-leaning diagonal (^GD...R) connects bottom-left to top-right
+        p_r, d_r, c_r, _ = backend.render(b"^XA^FO40,40^GD80,60,5,B,R^FS^XZ", media)
+        assert c_r == RenderCompleteness.COMPLETE and not d_r
+        bbox_r = _scan_ink_bbox(p_r[0].png_bytes)
+        assert bbox_r is not None
+        assert abs(bbox_r[0] - 40) <= 3 and abs(bbox_r[1] - 40) <= 3
+        assert abs(bbox_r[2] - 120) <= 3 and abs(bbox_r[3] - 100) <= 3
+        # Bottom-left (42, 97) and top-right (117, 42) have ink; top-left (42, 42) is white
+        assert _luma(p_r[0].png_bytes, 42, 97) < 128
+        assert _luma(p_r[0].png_bytes, 117, 42) < 128
+        assert _luma(p_r[0].png_bytes, 42, 42) >= 128
+
+        # 2. Left-leaning diagonal (^GD...L) connects top-left to bottom-right
+        p_l, d_l, c_l, _ = backend.render(b"^XA^FO40,40^GD80,60,5,B,L^FS^XZ", media)
+        assert c_l == RenderCompleteness.COMPLETE and not d_l
+        assert _luma(p_l[0].png_bytes, 42, 42) < 128
+        assert _luma(p_l[0].png_bytes, 117, 97) < 128
+        assert _luma(p_l[0].png_bytes, 42, 97) >= 128
+
+        # 3. White-erase ^GE knocks out ink inside a solid black ^GB box
+        p_w, d_w, c_w, _ = backend.render(
+            b"^XA^FO20,20^GB120,80,80,B^FS^FO40,30^GE80,60,30,W^FS^XZ",
+            media,
+        )
+        assert c_w == RenderCompleteness.COMPLETE and not d_w
+        # White filled ellipse center (80, 60) is knocked out; box corner (25, 25) stays black
+        assert _luma(p_w[0].png_bytes, 80, 60) >= 128
+        assert _luma(p_w[0].png_bytes, 25, 25) < 128
+
+        # 4. Outlined ^GE ellipse has hollow center and ink at cardinal perimeter points
+        p_e, d_e, c_e, _ = backend.render(b"^XA^FO50,50^GE120,60,4,B^FS^XZ", media)
+        assert c_e == RenderCompleteness.COMPLETE and not d_e
+        bbox_e = _scan_ink_bbox(p_e[0].png_bytes)
+        assert bbox_e == (50, 50, 170, 110)
+        assert _luma(p_e[0].png_bytes, 110, 80) >= 128  # hollow center
+        assert _luma(p_e[0].png_bytes, 110, 51) < 128  # top perimeter
+
+        # 5. ^FWR rotates subsequent text 90 deg CW relative to ^FWN
+        p_n, _, _, _ = backend.render(b"^XA^FWN^FO40,40^A0,24,24^FDORIENTATION^FS^XZ", media)
+        p_rot, _, _, _ = backend.render(b"^XA^FWR^FO40,40^A0,24,24^FDORIENTATION^FS^XZ", media)
+        bb_n = _scan_ink_bbox(p_n[0].png_bytes)
+        bb_rot = _scan_ink_bbox(p_rot[0].png_bytes)
+        assert bb_n is not None and bb_rot is not None
+        assert (bb_n[2] - bb_n[0]) > (bb_n[3] - bb_n[1])
+        assert (bb_rot[3] - bb_rot[1]) > (bb_rot[2] - bb_rot[0])
+
 
 class TestSyntheticIndustrialLabelWorkloads:
     """Synthetic industrial labels: 50x70, 40x30, 100x150, rotated, copies, and boundary faults."""

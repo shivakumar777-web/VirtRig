@@ -182,8 +182,9 @@ class MediaConfig(BaseModel):
     ) -> MediaConfig:
         """Create a standard physical media configuration by preset name.
 
-        Supported presets: ``30x20``, ``40x30``, ``50x70``, ``100x150``,
-        ``receipt_58mm``, ``receipt_80mm``, ``a4``, ``a5``, ``letter``, ``legal``.
+        Supported presets: ``30x20``, ``40x30``, ``2x1in``, ``58x40``, ``50x70``,
+        ``70x100``, ``100x150``, ``4x6in``, ``receipt_58mm``, ``receipt_80mm``,
+        ``a4``, ``a5``, ``letter``, ``legal``.
         """
         key = name.strip().lower().replace("-", "_").replace(" ", "_")
         presets: dict[str, dict[str, object]] = {
@@ -201,6 +202,20 @@ class MediaConfig(BaseModel):
                 "media_type": MediaType.GAP,
                 "gap_mm": 2.0,
             },
+            "2x1in": {
+                "name": "2x1in",
+                "width_mm": 50.8,
+                "height_mm": 25.4,
+                "media_type": MediaType.GAP,
+                "gap_mm": 2.0,
+            },
+            "58x40": {
+                "name": "58x40mm",
+                "width_mm": 58.0,
+                "height_mm": 40.0,
+                "media_type": MediaType.GAP,
+                "gap_mm": 2.0,
+            },
             "50x70": {
                 "name": "50x70mm",
                 "width_mm": 50.0,
@@ -208,10 +223,24 @@ class MediaConfig(BaseModel):
                 "media_type": MediaType.GAP,
                 "gap_mm": 3.0,
             },
+            "70x100": {
+                "name": "70x100mm",
+                "width_mm": 70.0,
+                "height_mm": 100.0,
+                "media_type": MediaType.GAP,
+                "gap_mm": 3.0,
+            },
             "100x150": {
                 "name": "100x150mm",
                 "width_mm": 100.0,
                 "height_mm": 150.0,
+                "media_type": MediaType.GAP,
+                "gap_mm": 3.0,
+            },
+            "4x6in": {
+                "name": "4x6in",
+                "width_mm": 101.6,
+                "height_mm": 152.4,
                 "media_type": MediaType.GAP,
                 "gap_mm": 3.0,
             },

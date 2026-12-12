@@ -48,6 +48,29 @@ class ZplCircleElement:
 
 
 @dataclass(frozen=True)
+class ZplDiagonalLineElement:
+    x: int
+    y: int
+    width: int
+    height: int
+    thickness: int = 1
+    color: str = "B"  # B or W
+    orientation: str = "R"  # R (/) or L (\)
+    reverse: bool = False
+
+
+@dataclass(frozen=True)
+class ZplEllipseElement:
+    x: int
+    y: int
+    width: int
+    height: int
+    thickness: int = 1
+    color: str = "B"  # B or W
+    reverse: bool = False
+
+
+@dataclass(frozen=True)
 class ZplBarcodeElement:
     x: int
     y: int
@@ -75,7 +98,13 @@ class ZplBitmapElement:
 
 
 ZplElement = (
-    ZplTextElement | ZplBoxElement | ZplCircleElement | ZplBarcodeElement | ZplBitmapElement
+    ZplTextElement
+    | ZplBoxElement
+    | ZplCircleElement
+    | ZplDiagonalLineElement
+    | ZplEllipseElement
+    | ZplBarcodeElement
+    | ZplBitmapElement
 )
 
 
@@ -229,6 +258,7 @@ def parse_zpl(raw_bytes: bytes, *, limits: SecurityLimits | None = None) -> ZplP
 
     # Label-wide defaults
     default_font = "0"
+    default_orient = "N"
     default_font_h = 30
     default_font_w = 24
     by_module_width = 2
@@ -241,7 +271,7 @@ def parse_zpl(raw_bytes: bytes, *, limits: SecurityLimits | None = None) -> ZplP
     field_reverse = False
     field_fh: str | None = None
     field_font = default_font
-    field_orient = "N"
+    field_orient = default_orient
     field_font_h = default_font_h
     field_font_w = default_font_w
     field_fb: tuple[int, int, int, str] | None = None
@@ -258,12 +288,28 @@ def parse_zpl(raw_bytes: bytes, *, limits: SecurityLimits | None = None) -> ZplP
         field_reverse = False
         field_fh = None
         field_font = default_font
-        field_orient = "N"
+        field_orient = default_orient
         field_font_h = default_font_h
         field_font_w = default_font_w
         field_fb = None
         field_barcode = None
         field_data = None
+
+    def _check_element_limit(cmd_name: str, cmd_offset: int) -> bool:
+        if current_label is None:
+            return False
+        if len(current_label.elements) >= sec.max_elements_per_page:
+            result.diagnostics.append(
+                RenderDiagnostic(
+                    severity=DiagnosticSeverity.ERROR,
+                    code="ELEMENT_LIMIT_EXCEEDED",
+                    command=cmd_name,
+                    offset=cmd_offset,
+                    message=f"Label exceeded max_elements_per_page ({sec.max_elements_per_page}).",
+                )
+            )
+            return False
+        return True
 
     def _flush_field() -> None:
         if current_label is None or field_data is None:
@@ -444,7 +490,14 @@ def parse_zpl(raw_bytes: bytes, *, limits: SecurityLimits | None = None) -> ZplP
                 )
                 qty = sec.max_copies_per_job
             current_label.copies = qty
-        elif cmd in ("^FO", "^FT"):
+        elif cmd == "^FW":
+            # ^FWr,z — set label-wide default field orientation (N, R, I, B)
+            if parts and parts[0]:
+                orient_cand = parts[0][0].upper()
+                if orient_cand in ("N", "R", "I", "B"):
+                    default_orient = orient_cand
+                    field_orient = default_orient
+        elif cmd == "^FO" or cmd == "^FT":
             field_x = _parse_int(parts[0] if len(parts) > 0 else "", 0)
             field_y = _parse_int(parts[1] if len(parts) > 1 else "", 0)
             field_baseline = cmd == "^FT"
@@ -489,6 +542,8 @@ def parse_zpl(raw_bytes: bytes, *, limits: SecurityLimits | None = None) -> ZplP
                 )
             )
         elif cmd == "^GC":
+            if not _check_element_limit(cmd, offset):
+                continue
             diam = max(3, _parse_int(parts[0] if len(parts) > 0 else "", 10))
             t = max(1, _parse_int(parts[1] if len(parts) > 1 else "", 1))
             col = parts[2][0].upper() if len(parts) > 2 and parts[2] else "B"
@@ -499,6 +554,47 @@ def parse_zpl(raw_bytes: bytes, *, limits: SecurityLimits | None = None) -> ZplP
                     diameter=diam,
                     thickness=t,
                     color=col,
+                    reverse=field_reverse,
+                )
+            )
+        elif cmd == "^GD":
+            # ^GDw,h,t,c,o — Graphic Diagonal Line
+            if not _check_element_limit(cmd, offset):
+                continue
+            w = max(1, _parse_int(parts[0] if len(parts) > 0 else "", 3))
+            h = max(1, _parse_int(parts[1] if len(parts) > 1 else "", 3))
+            t = max(1, _parse_int(parts[2] if len(parts) > 2 else "", 1))
+            col = parts[3][0].upper() if len(parts) > 3 and parts[3] else "B"
+            raw_orient = parts[4][0].upper() if len(parts) > 4 and parts[4] else "R"
+            diag_orient = "L" if raw_orient in ("L", "\\") else "R"
+            current_label.elements.append(
+                ZplDiagonalLineElement(
+                    x=current_label.home_x + field_x,
+                    y=current_label.home_y + field_y,
+                    width=w,
+                    height=h,
+                    thickness=t,
+                    color="W" if col == "W" else "B",
+                    orientation=diag_orient,
+                    reverse=field_reverse,
+                )
+            )
+        elif cmd == "^GE":
+            # ^GEw,h,t,c — Graphic Ellipse
+            if not _check_element_limit(cmd, offset):
+                continue
+            w = max(3, _parse_int(parts[0] if len(parts) > 0 else "", 3))
+            h = max(3, _parse_int(parts[1] if len(parts) > 1 else "", 3))
+            t = max(1, _parse_int(parts[2] if len(parts) > 2 else "", 1))
+            col = parts[3][0].upper() if len(parts) > 3 and parts[3] else "B"
+            current_label.elements.append(
+                ZplEllipseElement(
+                    x=current_label.home_x + field_x,
+                    y=current_label.home_y + field_y,
+                    width=w,
+                    height=h,
+                    thickness=t,
+                    color="W" if col == "W" else "B",
                     reverse=field_reverse,
                 )
             )
@@ -561,7 +657,7 @@ def parse_zpl(raw_bytes: bytes, *, limits: SecurityLimits | None = None) -> ZplP
                 )
             )
         elif cmd == "^BC":
-            orient = parts[0][0].upper() if len(parts) > 0 and parts[0] else "N"
+            orient = parts[0][0].upper() if len(parts) > 0 and parts[0] else default_orient
             h = _parse_int(parts[1] if len(parts) > 1 else "", by_height)
             interp = (parts[2][0].upper() if len(parts) > 2 and parts[2] else "Y") != "N"
             above = (parts[3][0].upper() if len(parts) > 3 and parts[3] else "N") == "Y"
@@ -574,7 +670,7 @@ def parse_zpl(raw_bytes: bytes, *, limits: SecurityLimits | None = None) -> ZplP
                 "interpretation_above": above,
             }
         elif cmd == "^B3":
-            orient = parts[0][0].upper() if len(parts) > 0 and parts[0] else "N"
+            orient = parts[0][0].upper() if len(parts) > 0 and parts[0] else default_orient
             h = _parse_int(parts[2] if len(parts) > 2 else "", by_height)
             interp = (parts[3][0].upper() if len(parts) > 3 and parts[3] else "Y") != "N"
             above = (parts[4][0].upper() if len(parts) > 4 and parts[4] else "N") == "Y"
@@ -587,7 +683,7 @@ def parse_zpl(raw_bytes: bytes, *, limits: SecurityLimits | None = None) -> ZplP
                 "interpretation_above": above,
             }
         elif cmd == "^BE":
-            orient = parts[0][0].upper() if len(parts) > 0 and parts[0] else "N"
+            orient = parts[0][0].upper() if len(parts) > 0 and parts[0] else default_orient
             h = _parse_int(parts[1] if len(parts) > 1 else "", by_height)
             interp = (parts[2][0].upper() if len(parts) > 2 and parts[2] else "Y") != "N"
             above = (parts[3][0].upper() if len(parts) > 3 and parts[3] else "N") == "Y"
@@ -600,7 +696,7 @@ def parse_zpl(raw_bytes: bytes, *, limits: SecurityLimits | None = None) -> ZplP
                 "interpretation_above": above,
             }
         elif cmd == "^BU":
-            orient = parts[0][0].upper() if len(parts) > 0 and parts[0] else "N"
+            orient = parts[0][0].upper() if len(parts) > 0 and parts[0] else default_orient
             h = _parse_int(parts[1] if len(parts) > 1 else "", by_height)
             interp = (parts[2][0].upper() if len(parts) > 2 and parts[2] else "Y") != "N"
             above = (parts[3][0].upper() if len(parts) > 3 and parts[3] else "N") == "Y"
@@ -613,7 +709,7 @@ def parse_zpl(raw_bytes: bytes, *, limits: SecurityLimits | None = None) -> ZplP
                 "interpretation_above": above,
             }
         elif cmd == "^BQ":
-            orient = parts[0][0].upper() if len(parts) > 0 and parts[0] else "N"
+            orient = parts[0][0].upper() if len(parts) > 0 and parts[0] else default_orient
             mag = max(1, min(10, _parse_int(parts[2] if len(parts) > 2 else "", 4)))
             ecc = parts[3][0].upper() if len(parts) > 3 and parts[3] else "M"
             field_barcode = {
@@ -623,7 +719,7 @@ def parse_zpl(raw_bytes: bytes, *, limits: SecurityLimits | None = None) -> ZplP
                 "error_correction": ecc if ecc in ("L", "M", "Q", "H") else "M",
             }
         elif cmd == "^BX":
-            orient = parts[0][0].upper() if len(parts) > 0 and parts[0] else "N"
+            orient = parts[0][0].upper() if len(parts) > 0 and parts[0] else default_orient
             mod_h = max(2, min(16, _parse_int(parts[1] if len(parts) > 1 else "", 4)))
             field_barcode = {
                 "symbology": "datamatrix",
